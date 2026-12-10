@@ -1,13 +1,16 @@
 import { DatabaseSync } from 'node:sqlite';
 import { initialIntake, reviewLot } from './intake.js';
-import { makeRun, testRun } from './packing.js';
+import { beginRun, packRun, returnRun, testRun, weighRun } from './packing.js';
 import { issue, restart, withdraw } from './release.js';
 import { demand, find, key } from './errors.js';
 import { assertBalance, publicTag, replay, verifyReleaseLinks } from './projection.js';
 import { traceGraph } from './audit.js';
 import { intakeSummary, workOrder } from './stock-view.js';
 
-const commands = { review: reviewLot, pack: makeRun, test: testRun, issue, restart, withdraw };
+const commands = {
+  review: reviewLot, begin: beginRun, weigh: weighRun, return: returnRun,
+  pack: packRun, test: testRun, issue, restart, withdraw,
+};
 
 function signature(action, payload) {
   function ordered(value) {

@@ -66,8 +66,8 @@ export async function session(browser, narrow) {
       return {
         elapsed: Math.round(performance.now() - marker),
         resources: performance.getEntriesByType('resource').map(item => ({
-          url: item.name, encoded: item.encodedBodySize, transfer: item.transferSize,
-          duration: item.duration, initiator: item.initiatorType,
+          url: item.name, start: Math.round(item.startTime), encoded: item.encodedBodySize,
+          transfer: item.transferSize, duration: item.duration, initiator: item.initiatorType,
         })),
         shifts: window.tracePerformance.shift.filter(row => row.at >= marker),
         longTasks: window.tracePerformance.blocking.filter(row => row.at >= marker)

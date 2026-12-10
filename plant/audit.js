@@ -1,19 +1,24 @@
 import { find } from './errors.js';
+import { committed } from './projection.js';
 import { events as names, simulatedDay } from './rules.js';
 
 export function traceGraph(state, eventLog, id) {
   const run = find(state.runs, id);
-  const lotIds = new Set(run.inputs.map(item => item.id));
+  const inputs = committed(run);
+  const lotIds = new Set(inputs.map(item => item.id));
   const timeline = eventLog.filter(({ body }) => body.id === id || lotIds.has(body.id));
   return {
     batch: { id, label: run.label, product: run.product, state: run.state, mass: run.total },
-    inputs: run.inputs.map(input => {
+    inputs: inputs.map(input => {
       const lot = state.lots.get(input.id);
-      return { ...input, remaining: lot.remaining, review: lot.review?.at, currentState: lot.state };
+      return {
+        source: lot.source, township: lot.township,
+        ...input, remaining: lot.remaining, review: lot.review?.at, currentState: lot.state,
+      };
     }),
     outputs: [{ kind: '包装', grams: run.net }, { kind: '副产留存', grams: run.kept }, { kind: '过程损耗', grams: run.loss }],
     timeline: timeline.map(({ type, body, seq }) => ({
-      seq, type, id: body.id, at: body.at, note: body.note, issues: body.issues || [],
+      seq, type, id: body.lot ?? body.id, at: body.at, note: body.note, issues: body.issues || [],
       affected: body.impacted?.includes(id) ?? false,
     })),
   };

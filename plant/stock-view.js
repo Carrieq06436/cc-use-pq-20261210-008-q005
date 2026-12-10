@@ -1,7 +1,9 @@
+import { committed } from './projection.js';
+
 export function intakeSummary(state) {
   const usage = new Map();
   for (const run of state.runs.values()) {
-    for (const input of run.inputs) {
+    for (const input of committed(run)) {
       const descendants = usage.get(input.id) ?? [];
       descendants.push({
         id: run.id, label: run.label, grams: input.grams,
@@ -16,7 +18,8 @@ export function intakeSummary(state) {
 }
 
 export function workOrder(state, run) {
-  const sourceChecks = run.inputs.map(input => {
+  const inputs = committed(run);
+  const sourceChecks = inputs.map(input => {
     const lot = state.lots.get(input.id);
     return {
       id: lot.id, state: lot.state,
@@ -24,5 +27,28 @@ export function workOrder(state, run) {
     };
   });
   const blockers = sourceChecks.filter(item => item.state !== 'accepted');
-  return { ...run, sourceChecks, blockers };
+  const order = { ...run, sourceChecks, blockers };
+  if (run.state !== 'weighing') return order;
+  const lines = new Map();
+  for (const planned of run.plan) lines.set(planned.id, { id: planned.id, planned: planned.grams, confirmed: 0 });
+  for (const row of run.confirmed) {
+    const line = lines.get(row.id) ?? { id: row.id, planned: 0, confirmed: 0 };
+    line.confirmed = row.grams;
+    lines.set(row.id, line);
+  }
+  order.lines = [...lines.values()].map(line => {
+    const lot = state.lots.get(line.id);
+    return {
+      ...line, source: lot.source, township: lot.township,
+      remaining: lot.remaining, lotState: lot.state,
+      due: Math.max(0, line.planned - line.confirmed),
+    };
+  });
+  order.stock = [...state.lots.values()]
+    .filter(lot => lot.product === run.product)
+    .map(lot => ({
+      id: lot.id, source: lot.source, township: lot.township,
+      remaining: lot.remaining, state: lot.state,
+    }));
+  return order;
 }

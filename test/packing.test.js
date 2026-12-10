@@ -1,19 +1,18 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { kilos, temperature, clock } from '../plant/rules.js';
-import { choose, desk, order, pack, prepare, review, sample } from './fixtures.js';
+import { begin, choose, desk, pack, prepare, recipe, review, sample, weigh } from './fixtures.js';
 
-test('只允许完成收检并处于可用状态的原料参与分装', t => {
+test('只允许完成收检并处于可用状态的原料参与开称', t => {
   const log = desk(t);
-  const pending = order(log);
-  assert.throws(() => log.apply('pack', 'pending', pending), { code: 'source_hold' });
+  assert.throws(() => begin(log, 'pending'), { code: 'source_hold' });
   assert.equal(log.board().length, 0);
   assert.equal(choose(log, 'L-101').remaining, 13200);
   review(log, 'L-101', { sealed: false, measured: 20 });
   assert.equal(choose(log, 'L-101').state, 'held');
   assert.match(choose(log, 'L-101').review.issues.join(), /封签异常/);
-  assert.throws(() => log.apply('pack', 'hold', order(log)), { code: 'source_hold' });
-  assert.equal(log.history().filter(row => row.type === 'packed').length, 0);
+  assert.throws(() => begin(log, 'hold'), { code: 'source_hold' });
+  assert.equal(log.history().filter(row => row.type === 'scaled').length, 0);
   assert.throws(() => review(log, 'L-101', { at: 450 }), { code: 'chronology' });
   assert.equal(choose(log, 'L-101').review.at, 515);
 });
@@ -32,6 +31,164 @@ test('按产品分别应用模拟原料上限，阈值等号允许、下一单�
   assert.equal(clock(540), '09:00');
 });
 
+test('开称按整数克守恒校验配方，任一条件失败均不建档', t => {
+  const log = prepare(desk(t));
+  const cases = [
+    [{ kept: 1499 }, 'mass_balance'],
+    [{ kept: 0, loss: 2000 }, 'yield_limit'],
+    [{ loss: -1 }, 'range'],
+    [{ units: 23.5 }, 'range'],
+    [{ plan: [{ id: 'L-101', grams: 5000 }, { id: 'L-101', grams: 3000 }] }, 'duplicates'],
+    [{ plan: [{ id: 'L-101', grams: 13201 }] }, 'stock'],
+    [{ plan: [] }, 'inputs'],
+    [{ label: '  \n' }, 'text'],
+    [{ at: 499 }, 'chronology'],
+    [{ product: 'hasOwnProperty' }, 'product'],
+  ];
+  for (const [index, [changes, expected]] of cases.entries()) {
+    assert.throws(() => begin(log, 'failed-' + index, changes), { code: expected });
+    assert.equal(log.board().length, 0);
+    assert.equal(choose(log, 'L-101').remaining, 13200);
+    assert.equal(choose(log, 'L-102').remaining, 9600);
+  }
+  assert.throws(() => begin(log, 'wrong-fruit', { plan: [{ id: 'L-203', grams: 10 }] }), { code: 'product_mismatch' });
+});
+
+test('两台秤接续同一锅，确认即扣可动余量，另一锅只能领真正可动部分', t => {
+  const log = prepare(desk(t));
+  const id = begin(log, 'begin-a');
+  weigh(log, id, 'L-101', 5000, { at: 601, note: '东秤投料凭证' });
+  assert.equal(choose(log, 'L-101').remaining, 8200);
+  assert.deepEqual(choose(log, 'L-101').allocations, [
+    { id, label: '青桥一号', grams: 5000, status: 'weighing', printed: false },
+  ]);
+  assert.throws(() => begin(log, 'begin-over', {
+    label: '超领试装', plan: [{ id: 'L-101', grams: 8201 }],
+  }), { code: 'stock' });
+  const other = begin(log, 'begin-b', {
+    label: '西坡二锅', at: 602, plan: [{ id: 'L-101', grams: 8000 }],
+  });
+  weigh(log, other, 'L-101', 8000, { at: 603, note: '二锅领料凭证' });
+  assert.equal(choose(log, 'L-101').remaining, 200);
+  weigh(log, id, 'L-102', 3000, { at: 604, note: '西秤投料凭证' });
+  const result = log.apply('pack', 'pack-a', { id, revision: log.run(id).revision, at: 610 });
+  assert.equal(result.state, 'prepared');
+  const row = log.run(id);
+  assert.deepEqual(row.inputs.map(input => [input.id, input.grams]), [['L-101', 5000], ['L-102', 3000]]);
+  assert.equal(row.total, 8000);
+  assert.equal(row.net, 6000);
+  assert.equal(choose(log, 'L-102').remaining, 6600);
+  assert.equal(kilos(row.total), '8 kg');
+});
+
+test('无关批次改动不让已确认实数失效，相关批次复检合格同样保留', t => {
+  const log = prepare(desk(t));
+  const id = begin(log, 'begin-a');
+  weigh(log, id, 'L-101', 5000, { at: 601 });
+  review(log, 'L-201', { at: 602, note: '无关梅脯批次收检' });
+  review(log, 'L-103', { at: 603, note: '无关梨批次收检' });
+  weigh(log, id, 'L-102', 3000, { at: 604 });
+  const first = log.apply('pack', 'pack-a', { id, revision: log.run(id).revision, at: 610 });
+  assert.equal(first.state, 'prepared');
+  assert.deepEqual(log.run(id).inputs.map(input => input.id), ['L-101', 'L-102']);
+  const second = begin(log, 'begin-c', {
+    label: '三锅', at: 620, units: 18, kept: 1100, loss: 400, plan: [{ id: 'L-102', grams: 6000 }],
+  });
+  weigh(log, second, 'L-102', 6000, { at: 621 });
+  review(log, 'L-102', { at: 622, measured: 63, note: '河岔例行复检' });
+  assert.equal(choose(log, 'L-102').state, 'accepted');
+  assert.deepEqual(log.run(second).confirmed, [{ id: 'L-102', grams: 6000 }]);
+  const done = log.apply('pack', 'pack-c', { id: second, revision: log.run(second).revision, at: 625 });
+  assert.equal(done.state, 'prepared');
+  assert.equal(choose(log, 'L-102').remaining, 600);
+});
+
+test('封签疑问保留已投入实数但阻断交接，退回后改选合格原料仍逐项对上', t => {
+  const log = prepare(desk(t));
+  review(log, 'L-103', { at: 506, note: '白石原料表' });
+  const id = begin(log, 'begin-a');
+  weigh(log, id, 'L-101', 5000, { at: 601, note: '东秤投料凭证' });
+  weigh(log, id, 'L-102', 3000, { at: 602, note: '西秤投料凭证' });
+  review(log, 'L-101', { at: 606, sealed: false, note: '现场复核封签存疑' });
+  assert.equal(choose(log, 'L-101').state, 'held');
+  const view = log.run(id);
+  assert.deepEqual(view.confirmed, [{ id: 'L-101', grams: 5000 }, { id: 'L-102', grams: 3000 }]);
+  assert.deepEqual(view.blockers.map(item => item.id), ['L-101']);
+  assert.throws(() => log.apply('pack', 'pack-held', { id, revision: view.revision, at: 610 }),
+    { code: 'source_hold' });
+  assert.ok(log.history().some(event => event.type === 'weighed' && event.body.lot === 'L-101'));
+  log.apply('return', 'return-a', { id, lot: 'L-101', grams: 5000, at: 612, note: '存疑原料回仓待检' });
+  assert.equal(choose(log, 'L-101').remaining, 13200);
+  weigh(log, id, 'L-103', 5000, { at: 613, note: '改用白石合格原料' });
+  const result = log.apply('pack', 'pack-a', { id, revision: log.run(id).revision, at: 615 });
+  assert.equal(result.state, 'prepared');
+  assert.deepEqual(log.run(id).inputs.map(input => [input.id, input.grams]),
+    [['L-102', 3000], ['L-103', 5000]]);
+});
+
+test('实际退回先确认回仓再被另一锅领用，投入不少记也不双扣', t => {
+  const log = prepare(desk(t));
+  const id = begin(log, 'begin-a');
+  weigh(log, id, 'L-101', 5000, { at: 601 });
+  weigh(log, id, 'L-102', 3000, { at: 602 });
+  log.apply('return', 'return-1', { id, lot: 'L-102', grams: 1000, at: 603, note: '回仓复核凭证' });
+  assert.equal(choose(log, 'L-102').remaining, 7600);
+  assert.throws(() => log.apply('return', 'return-2', { id, lot: 'L-102', grams: 2001, at: 604, note: '超退' }),
+    { code: 'return_excess' });
+  const other = begin(log, 'begin-b', {
+    label: '二锅', at: 605, units: 20, kept: 1100, loss: 500, plan: [{ id: 'L-102', grams: 6600 }],
+  });
+  weigh(log, other, 'L-102', 6600, { at: 606, note: '二锅领用退回料' });
+  assert.equal(choose(log, 'L-102').remaining, 1000);
+  weigh(log, id, 'L-102', 1000, { at: 607, note: '补足差额' });
+  log.apply('pack', 'pack-a', { id, revision: log.run(id).revision, at: 610 });
+  assert.equal(log.run(id).state, 'prepared');
+  assert.equal(choose(log, 'L-102').remaining, 0);
+  const events = log.history();
+  assert.equal(events.filter(event => event.type === 'weighed' && event.body.id === id).length, 3);
+  assert.equal(events.filter(event => event.type === 'returned').length, 1);
+  const graph = log.graph(id);
+  assert.ok(graph.timeline.some(row => row.type === 'returned' && row.note === '回仓复核凭证'));
+});
+
+test('称量与分装的逐项校验，分装后不能再改动本锅称重', t => {
+  const log = prepare(desk(t));
+  const id = begin(log, 'begin-a');
+  assert.throws(() => weigh(log, id, 'L-104', 100, { at: 601 }), { code: 'source_hold' });
+  review(log, 'L-201', { at: 606 });
+  assert.throws(() => weigh(log, id, 'L-201', 100, { at: 607 }), { code: 'product_mismatch' });
+  assert.throws(() => weigh(log, id, 'L-101', 13201, { at: 607 }), { code: 'stock' });
+  weigh(log, id, 'L-101', 5000, { at: 608 });
+  assert.throws(() => weigh(log, id, 'L-102', 3000, { at: 607 }), { code: 'chronology' });
+  assert.throws(() => log.apply('pack', 'early', { id, revision: log.run(id).revision, at: 609 }),
+    { code: 'mass_balance' });
+  weigh(log, id, 'L-102', 1500, { at: 609 });
+  weigh(log, id, 'L-102', 1500, { at: 610 });
+  assert.deepEqual(log.run(id).confirmed, [{ id: 'L-101', grams: 5000 }, { id: 'L-102', grams: 3000 }]);
+  assert.throws(() => sample(log, id, { at: 610 }), { code: 'state' });
+  log.apply('pack', 'pack-a', { id, revision: log.run(id).revision, at: 611 });
+  assert.throws(() => weigh(log, id, 'L-101', 1, { at: 612 }), { code: 'state' });
+  assert.throws(() => log.apply('return', 'late-return', { id, lot: 'L-101', grams: 1, at: 612, note: 'x' }),
+    { code: 'state' });
+  assert.throws(() => log.apply('pack', 'pack-b', { id, revision: 1, at: 612 }), { code: 'revision' });
+});
+
+test('同一操作号重放保留原回执，失败称重不占号', t => {
+  const log = prepare(desk(t));
+  const id = begin(log, 'begin-a');
+  const first = weigh(log, id, 'L-101', 5000, { at: 601 });
+  const token = 'weigh-' + id + '-L-101-5000-601';
+  const replayed = log.apply('weigh', token, { id, lot: 'L-101', grams: 5000, at: 601, note: 'L-101 投料凭证' });
+  assert.deepEqual(replayed, first);
+  assert.equal(log.history().filter(event => event.type === 'weighed').length, 1);
+  assert.throws(() => log.apply('weigh', 'retry-token', { id, lot: 'L-101', grams: 99999, at: 602, note: '超量' }),
+    { code: 'stock' });
+  const continued = log.apply('weigh', 'retry-token', { id, lot: 'L-102', grams: 3000, at: 602, note: '西秤凭证' });
+  assert.equal(continued.state, 'weighing');
+  assert.equal(choose(log, 'L-101').remaining, 8200);
+  assert.equal(choose(log, 'L-102').remaining, 6600);
+});
+
 test('加工按整数克守恒，分开保存包装净重、副产和工艺损耗', t => {
   const log = prepare(desk(t));
   const id = pack(log);
@@ -45,52 +202,10 @@ test('加工按整数克守恒，分开保存包装净重、副产和工艺损�
   assert.deepEqual(row.checks.map(check => check.review.at), [505, 507]);
   assert.equal(choose(log, 'L-101').remaining, 8200);
   assert.equal(choose(log, 'L-102').remaining, 6600);
-  assert.equal(kilos(row.total), '8 kg');
   assert.deepEqual(choose(log, 'L-101').allocations, [{
     id, label: '青桥一号', grams: 5000, status: 'prepared', printed: false,
   }]);
-});
-
-test('不平账、负数、超损耗和重复原料任一条件失败均不记账', t => {
-  const log = prepare(desk(t));
-  const entries = order(log).inputs;
-  for (const [changes, expected] of [
-    [{ kept: 1499 }, 'mass_balance'],
-    [{ kept: 0, loss: 2000 }, 'yield_limit'],
-    [{ loss: -1 }, 'range'],
-    [{ units: 23.5 }, 'range'],
-    [{ inputs: [entries[0], entries[0]] }, 'duplicates'],
-    [{ inputs: [{ ...entries[0], grams: 13201 }] }, 'stock'],
-    [{ inputs: [] }, 'inputs'],
-    [{ label: '  \n' }, 'text'],
-    [{ at: 499 }, 'chronology'],
-    [{ product: 'hasOwnProperty' }, 'product'],
-  ]) {
-    assert.throws(() => log.apply('pack', 'failed', order(log, changes)), { code: expected });
-    assert.equal(log.board().length, 0);
-    assert.equal(choose(log, 'L-101').remaining, 13200);
-    assert.equal(choose(log, 'L-102').remaining, 9600);
-  }
-  const mismatch = order(log, { inputs: [...entries, { id: 'L-203', revision: choose(log, 'L-203').revision, grams: 10 }] });
-  assert.throws(() => log.apply('pack', 'wrong-fruit', mismatch), { code: 'product_mismatch' });
-});
-
-test('并发记录使用原料版本，不相关原料的新收检不废弃当前称重', t => {
-  const log = prepare(desk(t));
-  const original = order(log);
-  review(log, 'L-201', { at: 520 });
-  const first = log.apply('pack', 'original', original);
-  assert.equal(first.state, 'prepared');
-  const currentFirst = choose(log, 'L-101');
-  assert.equal(currentFirst.remaining, 8200);
-  assert.throws(() => log.apply('pack', 'compete', { ...original, label: '并发试装' }), { code: 'revision' });
-  assert.equal(log.board().length, 1);
-  const fresh = order(log, { label: '改用新余量' });
-  const second = log.apply('pack', 'compete', fresh);
-  assert.equal(second.state, 'prepared');
-  assert.equal(choose(log, 'L-101').remaining, 3200);
-  assert.equal(choose(log, 'L-102').remaining, 3600);
-  assert.equal(log.board().length, 2);
+  assert.equal(row.weighLog.length, 2);
 });
 
 test('成品抽样可失败后再经处理复核，保留两次互相独立的证据', t => {

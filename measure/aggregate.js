@@ -18,6 +18,7 @@ export function classify(resources) {
     const path = pathname(trace.url);
     const entry = {
       path,
+      start: trace.start ?? 0,
       encoded: trace.encoded, transfer: trace.transfer,
       duration: Math.round(trace.duration * 10) / 10,
       source: trace.initiator,

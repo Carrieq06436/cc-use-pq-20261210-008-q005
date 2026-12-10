@@ -49,6 +49,7 @@ td, th { padding: .52rem .64rem; border-top: 1px solid var(--border); vertical-a
 th { background: #ecf3eb; white-space: nowrap; }
 td { min-width: 5rem; overflow-wrap: anywhere; }
 .stack > * + * { margin-top: .7rem; }
+.conflict { color: #8a4b0f; font-weight: 700; white-space: nowrap; }
 .meter { display: flex; height: 1.2rem; border-radius: .3rem; overflow: hidden; background: #ecf1eb; }
 .meter span { display: block; }
 .meter span:nth-child(1) { background: #2d7554; }

@@ -3,14 +3,13 @@ import { button, card, field, menu, message, node, number, plain, submitForm, ti
 import { apply, load } from './request.js';
 
 function stockLine(lot) {
-  const control = number('use-' + lot.id, 0, lot.remaining, 0);
-  return field(lot.id + ' ' + lot.source + ' · 剩 ' + kilos(lot.remaining), control);
+  const control = number('plan-' + lot.id, 0, lot.remaining, 0);
+  return field(lot.id + ' ' + lot.source + ' · 可动 ' + kilos(lot.remaining), control);
 }
 
 export async function show({ signal }) {
   const { lots } = await load('inventory', signal);
   const accepted = lots.filter(lot => lot.state === 'accepted' && lot.remaining);
-  const byId = new Map(accepted.map(lot => [lot.id, lot]));
   const product = menu('product', Object.entries(products).map(([id, info]) => [id, info.name]));
   const sourceFields = node('div', { class: 'grid' });
   const label = plain('label', 48);
@@ -20,28 +19,27 @@ export async function show({ signal }) {
   const at = number('at', 0, 1439, 600);
   const figures = node('output', { class: 'message', 'aria-live': 'polite' });
   const notices = node('div', { 'aria-live': 'polite' });
-  const save = button('登记分装', { type: 'submit' });
+  const save = button('开称建档', { type: 'submit' });
   const form = node('form', {},
     node('div', { class: 'grid' }, field('产品', product), field('批次名称', label), field('现场分钟', at),
       field('包装份数', units), field('副产留存量（克）', kept), field('过程损耗量（克）', loss)),
-    node('h2', {}, '按原料批次称重（克）'), sourceFields, figures,
+    node('h2', {}, '按配方计划用料（克）'), sourceFields, figures,
     node('div', { class: 'actions' }, save), notices);
 
-  function inputs(values) {
+  function plan(values) {
     const selected = [];
     for (const [name, value] of values) {
-      if (!name.startsWith('use-') || Number(value) <= 0) continue;
-      const lot = byId.get(name.slice(4));
-      selected.push({ id: lot.id, grams: Number(value), revision: lot.revision });
+      if (!name.startsWith('plan-') || Number(value) <= 0) continue;
+      selected.push({ id: name.slice(5), grams: Number(value) });
     }
     return selected;
   }
 
   function update() {
-    const inGrams = inputs(new FormData(form)).reduce((sum, item) => sum + item.grams, 0);
-    const net = Number(units.value) * products[product.value].packGrams;
-    const out = net + Number(kept.value) + Number(loss.value);
-    figures.textContent = '投入 ' + kilos(inGrams) + ' · 包装净重 ' + kilos(net) + ' · 差额 ' + kilos(inGrams - out);
+    const planned = plan(new FormData(form)).reduce((sum, item) => sum + item.grams, 0);
+    const need = Number(units.value) * products[product.value].packGrams
+      + Number(kept.value) + Number(loss.value);
+    figures.textContent = '计划投入 ' + kilos(planned) + ' · 需要 ' + kilos(need) + ' · 差额 ' + kilos(planned - need);
   }
 
   function showSource() {
@@ -58,10 +56,10 @@ export async function show({ signal }) {
 
   submitForm(form, save, async values => {
     try {
-      const result = await apply('pack', {
+      const result = await apply('begin', {
         label: values.get('label'), product: values.get('product'), at: Number(values.get('at')),
         units: Number(values.get('units')), kept: Number(values.get('kept')), loss: Number(values.get('loss')),
-        inputs: inputs(values),
+        plan: plan(values),
       });
       if (!signal.aborted) location.hash = 'run/' + result.entity;
     } catch (error) {
@@ -69,5 +67,5 @@ export async function show({ signal }) {
     }
   });
 
-  return [title('记录加工', '原料用量、包装、副产和损耗要能对上台秤实数。'), card(form)];
+  return [title('记录加工', '先按配方开称建档，再到批次页逐秤确认投入。'), card(form)];
 }

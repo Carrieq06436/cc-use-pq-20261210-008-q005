@@ -8,7 +8,8 @@
     "start": "node service.js",
     "test": "node --test test/*.test.js",
     "build": "node measure/build.js",
-    "acceptance": "node measure/browser.js"
+    "acceptance": "node measure/browser.js",
+    "continuity": "node measure/continuity.js"
   },
   "dependencies": {
     "playwright-core": "1.56.0",

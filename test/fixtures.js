@@ -24,19 +24,31 @@ export function prepare(log) {
   return log;
 }
 
-export function order(log, overrides = {}) {
+export function recipe(overrides = {}) {
   return {
     product: 'pear', label: '青桥一号', at: 600, units: 24, kept: 1500, loss: 500,
-    inputs: [
-      { id: 'L-101', grams: 5000, revision: choose(log, 'L-101').revision },
-      { id: 'L-102', grams: 3000, revision: choose(log, 'L-102').revision },
+    plan: [
+      { id: 'L-101', grams: 5000 },
+      { id: 'L-102', grams: 3000 },
     ],
     ...overrides,
   };
 }
 
+export function begin(log, token = 'begin-first', overrides = {}) {
+  return log.apply('begin', token, recipe(overrides)).entity;
+}
+
+export function weigh(log, id, lot, grams, options = {}) {
+  const payload = { id, lot, grams, at: 605, note: lot + ' 投料凭证', ...options };
+  return log.apply('weigh', 'weigh-' + id + '-' + lot + '-' + grams + '-' + payload.at, payload);
+}
+
 export function pack(log, token = 'first-pack', overrides = {}) {
-  return log.apply('pack', token, order(log, overrides)).entity;
+  const id = begin(log, token + '-begin', overrides);
+  for (const line of recipe(overrides).plan) weigh(log, id, line.id, line.grams);
+  const revision = log.run(id).revision;
+  return log.apply('pack', token, { id, revision, at: 610 }).entity;
 }
 
 export function sample(log, id, options = {}) {

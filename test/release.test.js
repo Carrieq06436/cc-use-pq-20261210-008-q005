@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { createLog } from '../plant/logbook.js';
 import { auditCsv } from '../plant/audit.js';
-import { action, choose, desk, order, pack, prepare, printed, review, sample } from './fixtures.js';
+import { action, choose, desk, pack, prepare, printed, recipe, review, sample } from './fixtures.js';
 
 test('包装放行要求成品和当前所有原料收检同时有效', t => {
   const log = prepare(desk(t));
@@ -39,7 +39,7 @@ test('原料异常向多份已印码产品传播而未相关产品保持有效',
   review(log, 'L-201', { note: '疏核梅脯用料' });
   const plum = pack(log, 'c', {
     product: 'plum', label: '柳溪另批', units: 20, kept: 350, loss: 50,
-    inputs: [{ id: 'L-201', grams: 4000, revision: choose(log, 'L-201').revision }],
+    plan: [{ id: 'L-201', grams: 4000 }],
   });
   sample(log, plum, { sample: 181 });
   const third = action(log, plum, 'issue', 620);
@@ -102,9 +102,9 @@ test('重启及同一个操作号重放均保存原始放行回执，失败请�
   const path = join(directory, 'events.sqlite3');
   const first = prepare(createLog(path));
   const id = pack(first);
-  const valid = order(first);
-  assert.throws(() => first.apply('pack', 'retry', { ...valid, kept: 1300 }), { code: 'mass_balance' });
-  const another = first.apply('pack', 'retry', valid);
+  const valid = recipe();
+  assert.throws(() => first.apply('begin', 'retry', { ...valid, kept: 1300 }), { code: 'mass_balance' });
+  const another = first.apply('begin', 'retry', valid);
   sample(first, id);
   const confirm = { id, at: 620, note: '定向放行手续', revision: first.run(id).revision };
   const issued = first.apply('issue', 'release-token', confirm);
@@ -115,7 +115,7 @@ test('重启及同一个操作号重放均保存原始放行回执，失败请�
   assert.deepEqual(db.apply('issue', 'release-token', { note, at, revision, id }), issued);
   assert.throws(() => db.apply('issue', 'release-token', { ...confirm, at: 622 }), { code: 'receipt' });
   assert.equal(db.trace(issued.code).digest, before.digest);
-  assert.equal(db.run(another.entity).state, 'prepared');
+  assert.equal(db.run(another.entity).state, 'weighing');
   assert.equal(db.history().filter(event => event.type === 'issued').length, 1);
   assert.equal(db.lots().length, 7);
 });

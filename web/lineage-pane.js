@@ -61,7 +61,7 @@ export async function explore(place, id, signal) {
   place.replaceChildren(
     node('h3', {}, '批次谱系'),
     quantityScale(model.outputs),
-    ...sourcesTable(model.sources),
+    ...(model.sources.length ? sourcesTable(model.sources) : [node('p', {}, '尚无已确认投入的原料。')]),
     node('p', {}, model.issueCount + ' 次上游收检触发本批暂停'),
     chronicle('分装与流通办理', model.batchHistory));
 }

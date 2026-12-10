@@ -21,13 +21,42 @@ const handlers = {
       mark(run, seq);
     }
   },
+  scaled(state, body, seq) {
+    state.runs.set(body.id, { ...body, confirmed: [], weighLog: [], state: 'weighing', revision: seq, lastAt: body.at });
+  },
+  weighed(state, body, seq) {
+    const lot = state.lots.get(body.lot);
+    lot.remaining -= body.grams;
+    mark(lot, seq);
+    const run = state.runs.get(body.id);
+    const line = run.confirmed.find(row => row.id === body.lot);
+    if (line) line.grams += body.grams;
+    else run.confirmed.push({ id: body.lot, grams: body.grams });
+    run.weighLog.push({ at: body.at, lot: body.lot, grams: body.grams, note: body.note, back: false });
+    run.lastAt = body.at;
+    mark(run, seq);
+  },
+  returned(state, body, seq) {
+    const lot = state.lots.get(body.lot);
+    lot.remaining += body.grams;
+    mark(lot, seq);
+    const run = state.runs.get(body.id);
+    const line = run.confirmed.find(row => row.id === body.lot);
+    line.grams -= body.grams;
+    if (!line.grams) run.confirmed.splice(run.confirmed.indexOf(line), 1);
+    run.weighLog.push({ at: body.at, lot: body.lot, grams: body.grams, note: body.note, back: true });
+    run.lastAt = body.at;
+    mark(run, seq);
+  },
   packed(state, body, seq) {
-    for (const input of body.inputs) {
-      const lot = state.lots.get(input.id);
-      lot.remaining -= input.grams;
-      mark(lot, seq);
-    }
-    state.runs.set(body.id, { ...body, state: 'prepared', revision: seq, lastAt: body.at });
+    const run = state.runs.get(body.id);
+    run.inputs = body.inputs;
+    run.checks = body.checks;
+    delete run.confirmed;
+    run.state = 'prepared';
+    run.at = body.at;
+    run.lastAt = body.at;
+    mark(run, seq);
   },
   tested(state, body, seq) {
     const run = state.runs.get(body.id);
@@ -65,17 +94,24 @@ export function replay(events) {
   return state;
 }
 
+export function committed(run) {
+  return run.state === 'weighing' ? run.confirmed : run.inputs;
+}
+
 export function assertBalance(state) {
-  const seen = new Map();
+  const held = new Map();
   for (const run of state.runs.values()) {
+    const inputs = committed(run);
+    const sum = inputs.reduce((total, input) => total + input.grams, 0);
     if (run.total !== run.net + run.kept + run.loss
-        || run.total !== run.inputs.reduce((sum, input) => sum + input.grams, 0)) {
+        || (run.state !== 'weighing' && run.total !== sum)
+        || inputs.some(input => input.grams <= 0)) {
       throw new Error('生产质量账不平 ' + run.id);
     }
-    for (const input of run.inputs) seen.set(input.id, (seen.get(input.id) ?? 0) + input.grams);
+    for (const input of inputs) held.set(input.id, (held.get(input.id) ?? 0) + input.grams);
   }
   for (const lot of state.lots.values()) {
-    if (lot.remaining < 0 || lot.remaining + (seen.get(lot.id) ?? 0) !== lot.grams) {
+    if (lot.remaining < 0 || lot.remaining + (held.get(lot.id) ?? 0) !== lot.grams) {
       throw new Error('原料质量账不平 ' + lot.id);
     }
   }

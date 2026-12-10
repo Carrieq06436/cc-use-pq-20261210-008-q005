@@ -3,16 +3,35 @@ import { readFile } from 'node:fs/promises';
 import { mkdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { brotliCompressSync, gzipSync } from 'node:zlib';
 import { createLog } from './plant/logbook.js';
 import { demand, PlantError } from './plant/errors.js';
 import { auditCsv } from './plant/audit.js';
 
-function reply(response, payload, options = {}) {
+const compressible = /^(?:application\/javascript|application\/json|text\/css|text\/html)/;
+
+function encodingFor(request, type, length) {
+  if (length < 360 || !compressible.test(type)) return null;
+  const accepted = request.headers['accept-encoding'] ?? '';
+  if (/(?:^|,)\s*br(?:\s*[,;]|$)/.test(accepted)) return 'br';
+  if (/(?:^|,)\s*gzip(?:\s*[,;]|$)/.test(accepted)) return 'gzip';
+  return null;
+}
+
+function reply(request, response, payload, options = {}) {
   const { status = 200, type = 'application/json; charset=utf-8', cache = 'no-store', headers = {} } = options;
+  let body = type.startsWith('application/json') ? JSON.stringify(payload) : payload;
+  const encoding = encodingFor(request, type, Buffer.byteLength(body));
+  const extra = {};
+  if (encoding) {
+    body = encoding === 'br' ? brotliCompressSync(body) : gzipSync(body);
+    extra['Content-Encoding'] = encoding;
+    extra.Vary = 'Accept-Encoding';
+  }
   response.writeHead(status, {
-    'Content-Type': type, 'Cache-Control': cache, 'X-Content-Type-Options': 'nosniff', ...headers,
+    'Content-Type': type, 'Cache-Control': cache, 'X-Content-Type-Options': 'nosniff', ...extra, ...headers,
   });
-  response.end(type.startsWith('application/json') ? JSON.stringify(payload) : payload);
+  response.end(body);
 }
 
 async function object(request) {
@@ -38,7 +57,7 @@ async function object(request) {
   return data;
 }
 
-const actionRoute = /^\/v1\/work\/(review|pack|test|issue|restart|withdraw)$/;
+const actionRoute = /^\/v1\/work\/(review|begin|weigh|return|pack|test|issue|restart|withdraw)$/;
 const batchRoute = /^\/v1\/run\/(P-[0-9a-f-]{36})(?:\/(graph|audit\.csv))?$/;
 const publicRoute = /^\/v1\/trace\/(XT-[0-9A-F]{12})$/;
 const assetRoute = /^\/assets\/[a-zA-Z0-9_-]+\.js$/;
@@ -48,37 +67,37 @@ async function handle(log, request, response, url, root) {
   const action = actionRoute.exec(path);
   if (action) {
     demand(request.method === 'POST', 'method', '此入口须使用 POST', 405);
-    return reply(response, log.apply(action[1], request.headers['x-operation-id'], await object(request)), { status: 201 });
+    return reply(request, response, log.apply(action[1], request.headers['x-operation-id'], await object(request)), { status: 201 });
   }
   demand(request.method === 'GET', 'method', '此入口须使用 GET', 405);
-  if (path === '/v1/inventory') return reply(response, { lots: log.lots() });
-  if (path === '/v1/floor') return reply(response, { runs: log.board() });
+  if (path === '/v1/inventory') return reply(request, response, { lots: log.lots() });
+  if (path === '/v1/floor') return reply(request, response, { runs: log.board() });
 
   const batch = batchRoute.exec(path);
   if (batch) {
     const [, id, variant] = batch;
-    if (variant === 'graph') return reply(response, log.graph(id));
+    if (variant === 'graph') return reply(request, response, log.graph(id));
     if (variant === 'audit.csv') {
-      return reply(response, auditCsv(log.graph(id)), {
+      return reply(request, response, auditCsv(log.graph(id)), {
         type: 'text/csv; charset=utf-8',
         headers: { 'Content-Disposition': 'attachment; filename="audit-' + id + '.csv"' },
       });
     }
-    return reply(response, log.run(id));
+    return reply(request, response, log.run(id));
   }
 
   const scan = publicRoute.exec(path);
-  if (scan) return reply(response, log.trace(scan[1]));
+  if (scan) return reply(request, response, log.trace(scan[1]));
   if (path === '/' || /^\/trace\/XT-[0-9A-F]{12}$/.test(path)) {
-    return reply(response, await readFile(join(root, 'index.html')), {
+    return reply(request, response, await readFile(join(root, 'index.html')), {
       type: 'text/html; charset=utf-8', cache: 'no-cache',
     });
   }
-  if (path === '/sheet.css') return reply(response, await readFile(join(root, 'sheet.css')), {
+  if (path === '/sheet.css') return reply(request, response, await readFile(join(root, 'sheet.css')), {
     type: 'text/css; charset=utf-8', cache: 'no-cache',
   });
   if (assetRoute.test(path)) {
-    return reply(response, await readFile(join(root, path.slice(1))), {
+    return reply(request, response, await readFile(join(root, path.slice(1))), {
       type: 'application/javascript; charset=utf-8',
       cache: path.endsWith('/lineage-worker.js') ? 'no-cache' : 'public,max-age=31536000,immutable',
     });
@@ -96,7 +115,7 @@ export function workshop({ root, database = ':memory:', seed }) {
       const expected = error instanceof PlantError;
       const missing = error.code === 'ENOENT';
       if (!expected && !missing) console.error(error);
-      reply(response, {
+      reply(request, response, {
         code: expected ? error.code : missing ? 'missing' : 'internal',
         message: expected ? error.message : missing ? '找不到构建文件' : '当前操作无法完成',
         context: expected ? error.context : undefined,

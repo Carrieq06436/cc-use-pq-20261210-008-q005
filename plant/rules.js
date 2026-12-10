@@ -7,6 +7,7 @@ export const products = Object.freeze({
 
 export const stageNames = {
   pending: '待收检', accepted: '可加工', held: '暂停使用',
+  weighing: '称重中',
   prepared: '待成品复核', failed: '成品复核未通过', checked: '成品复核通过',
   live: '已放行', suspended: '暂停流通', withdrawn: '已撤回',
 };
@@ -14,6 +15,9 @@ export const stageNames = {
 export const events = {
   intake: '到货入账',
   reviewed: '原料收检',
+  scaled: '开称建档',
+  weighed: '称重投入',
+  returned: '退回仓库',
   packed: '加工分装',
   tested: '成品复核',
   issued: '生成查询码',

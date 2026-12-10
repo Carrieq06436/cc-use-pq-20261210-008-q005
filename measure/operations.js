@@ -27,13 +27,28 @@ export async function inspection(page, id, at, temperature, evidence, outcome) {
 
 export async function scale(page, label) {
   await page.getByLabel('批次名称').fill(label);
-  await page.locator('[name=use-L-101]').fill('5000');
-  await page.locator('[name=use-L-102]').fill('3000');
-  assert.match(await page.locator('output').textContent(), /投入 8 kg · 包装净重 6 kg · 差额 0 kg/);
-  await page.getByRole('button', { name: '登记分装' }).click();
+  await page.locator('[name=plan-L-101]').fill('5000');
+  await page.locator('[name=plan-L-102]').fill('3000');
+  assert.match(await page.locator('output').textContent(), /计划投入 8 kg · 需要 8 kg · 差额 0 kg/);
+  await page.getByRole('button', { name: '开称建档' }).click();
   await present(page, label);
-  assert.equal(await page.locator('.section-title [data-state]').getAttribute('data-state'), 'prepared');
+  await page.locator('.section-title [data-state=weighing]').waitFor();
+  await confirmWeigh(page, label, '东秤投料凭证');
+  await confirmWeigh(page, label, '西秤投料凭证');
+  await page.getByRole('button', { name: '登记分装' }).click();
+  await page.locator('.section-title [data-state=prepared]').waitFor();
+  await present(page, label);
   return page.url();
+}
+
+export async function confirmWeigh(page, label, note, lot) {
+  const control = page.getByRole('button', { name: '确认投入' });
+  const form = page.locator('form').filter({ has: control });
+  if (lot) await form.getByLabel('原料批次').selectOption(lot);
+  await form.getByLabel('称重凭证').fill(note);
+  await control.click();
+  await page.getByRole('table', { name: '称重依据' }).filter({ hasText: note }).waitFor();
+  await present(page, label);
 }
 
 export async function disposition(page, label, kind, at, note, state, settings) {
